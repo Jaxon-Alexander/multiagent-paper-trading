@@ -28,6 +28,8 @@ from typing import Any, Callable
 
 from jsonschema import ValidationError, validate
 
+from ..retry import call_with_gemini_retries
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -84,7 +86,9 @@ def http_json(url: str, *, headers: dict[str, str], body: dict | None = None, ti
             detail = err.get("message") if isinstance(err, dict) else str(err)
         except Exception:
             detail = None
-        raise RuntimeError(detail or f"HTTP {exc.code}") from exc
+        # Preserve the status code, allowing the Gemini-only caller to retry
+        # 503 high-demand responses without misclassifying auth/quota failures.
+        raise RuntimeError(f"HTTP {exc.code}: {detail or exc.reason}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Network error: {exc}") from exc
 
@@ -595,7 +599,12 @@ def openai_compatible_llm(messages, tools, tool_choice, json_mode) -> dict[str, 
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     base = (os.getenv("LLM_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-    return http_json(f"{base}/chat/completions", headers={"Authorization": f"Bearer {api_key}"}, body=body, timeout=60)
+    # The news agent uses the OpenAI-compatible HTTP endpoint rather than
+    # google-genai; it needs the same bounded retry policy for Gemini 503s.
+    return call_with_gemini_retries(
+        lambda: http_json(f"{base}/chat/completions",
+                          headers={"Authorization": f"Bearer {api_key}"}, body=body, timeout=45)
+    )
 
 
 SYSTEM_PROMPT = """You are the News & Sentiment Agent in a multi-agent decision-support system for the QQQ and SQQQ ETFs.

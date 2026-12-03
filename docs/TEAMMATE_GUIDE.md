@@ -1,14 +1,14 @@
-# Teammate onboarding: Market Sentiment Agent
+# Teammate onboarding: Multi-agent trading research project
 
-Welcome! You can build sentiment independently without touching the brokerage gateway or numerical indicator engine.
+Welcome! The News & Sentiment Agent and Streamlit UI have been integrated. This guide documents how to modify or extend agent code safely, without touching the brokerage gateway or deterministic indicator engine unnecessarily.
 
 ## Getting started
 
-1. Install Python 3.14 and Git. Clone the repo. Run `py -3.14 -m venv .venv`, activate, and `python -m pip install -e ".[dev]"` (PowerShell).
+1. Install Python 3.12 and Git. Clone the repo. Run `py -3.12 -m venv .venv`, activate, and `python -m pip install -e ".[dev]"` (PowerShell). This includes Streamlit; use `python -m streamlit run ui/app.py` to open the UI.
 2. Run `python -m market_agents analyze --symbols QQQ SQQQ --demo` and `python -m pytest -q` **without API keys**.
-3. Create branch `feature/sentiment-agent`. Do not commit `.env`, API keys, account information, or traces.
-4. Read `src/market_agents/extensions/sentiment.py` and `src/market_agents/contracts.py`.
-5. Add a sentiment provider, tests, documentation, and open a PR.
+3. Create a feature branch for your changes. Do not commit `.env`, API keys, account information, or traces.
+4. Read `src/market_agents/extensions/sentiment.py`, `src/market_agents/extensions/news_sentiment.py`, and `src/market_agents/contracts.py`.
+5. When improving or expanding the news provider, include offline tests and documentation in your PR; do not introduce agent order-submission paths.
 
 ## Required interface
 
@@ -30,9 +30,9 @@ class YourSentimentProvider:
 
 Use `SENTIMENT_SCHEMA` from `contracts.py`. The orchestrator checks your output and falls back to UNKNOWN if it fails. A non-UNKNOWN label must be grounded in verifiable retrieved evidence, with source, timestamp, and ticker consistency. Do not claim that your agent can fetch news without actually integrating a legitimate news/data provider.
 
-## Optional integration
+## Current integration and extensibility
 
-The orchestrator constructor accepts `sentiment=YourSentimentProvider()`; the default is `DisabledSentimentProvider()` returning UNKNOWN. This is dependency injection: your module does **not** need to edit the broker or technical calculations. You can add a safe CLI option for choosing a provider after review. Demo tests should use a mock provider with synthetic examples and clearly label them as fixtures.
+Live mode now defaults to `NewsSentimentProvider()`: CLI and Streamlit runs invoke it automatically for QQQ/SQQQ, without a flag or checkbox. Other tickers return `UNKNOWN` until coverage is extended. The `--demo` mode deliberately uses `DisabledSentimentProvider()` to keep it fully offline. For unit tests or alternative implementations, the orchestrator still accepts `sentiment=YourSentimentProvider()`; this enables dependency injection without changing the broker or technical calculations. Demo fixtures must be clearly labeled as synthetic.
 
 ## Coordination rules
 

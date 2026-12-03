@@ -1,1 +1,2 @@
-streamlit>=1.40
+# Backward-compatible UI installation: project dependencies now include Streamlit.
+-e .

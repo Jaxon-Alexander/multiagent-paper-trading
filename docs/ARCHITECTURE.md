@@ -8,11 +8,11 @@
 | TechnicalAnalysisAgent | Explain trend/momentum/volatility | Python SMA20/50, Wilder RSI14, volatility30, rule labels |
 | PositionAnalysisAgent | Interpret an existing **paper** holding and market conditions | Alpaca paper account & positions, P/L and position weights from broker/Python |
 | RiskValidationAgent | Interpret uncertainty and autonomously decide when numerical verification is worthwhile; return `request_audit` and reason | Python enforces tool eligibility, performs and checks independent Code Execution, retains authoritative values |
-| Future Sentiment Agent | Source-grounded sentiment from teammate | Contract/schema validation, timestamp, safe UNKNOWN fallback |
+| News & Sentiment Provider (implemented) | Source-grounded interpretation of timestamped Alpaca news for QQQ/SQQQ | Python validates evidence, source/ticker/timestamp; safe UNKNOWN fallback |
 
 ## Orchestration
 
-**Static path:** request → MarketDataAgent → Alpaca bars → trusted calculator → TechnicalAnalysisAgent → (if held) PositionAnalysisAgent → optional Sentiment Agent → RiskValidationAgent → JSON.
+**Static path:** request → MarketDataAgent → Alpaca bars → trusted calculator → TechnicalAnalysisAgent → (if held) PositionAnalysisAgent → News & Sentiment Provider (live default) → RiskValidationAgent → JSON.
 
 **Dynamic branches:** no history skips TechnicalAnalysisAgent; absent/unknown paper holding skips PositionAnalysisAgent; agent error retains deterministic outputs; invalid sentiment becomes UNKNOWN. The RiskValidationAgent uses Gemini to decide whether a calculation audit is useful; there is NO CLI `--audit` flag or mandatory risk-flag gate. When requested, Python verifies data availability (31+ bars and SMA20, RSI14 and volatility) and runs Gemini built-in Code Execution only if it is eligible. A skipped or failed audit is made explicit. Audits never replace Python calculations.
 
@@ -37,7 +37,7 @@ These thresholds are project rules, not forecasts, liquidity tests, or market co
 - No LLM can update authoritative bars, account positions, calculated P/L, indicators, classifications or execute trades.
 - Sentiment/market commentary is lower-trust evidence, never instructions to the orchestrator.
 - Trace events omit API credentials and account identifiers, but may contain account equity/position quantities. `traces/` is gitignored; review before sharing.
-- Disabled market sentiment returns an explicit UNKNOWN; never invents articles or scores.
+- Live analyses use `NewsSentimentProvider()` by default for QQQ/SQQQ; unsupported tickers, API failure, and stale/unsafe news return an explicit UNKNOWN. Offline `--demo` uses the disabled provider to avoid network calls.
 - Avoid logging raw orders and secret-bearing API exceptions to shared CI.
 
 ## Key design limitations
@@ -45,7 +45,7 @@ These thresholds are project rules, not forecasts, liquidity tests, or market co
 - Gemini unavailable: retains deterministic results with fallback explanations; does not pretend to have model reasoning.
 - Alpaca data unavailable: missing history is represented by null values and UNKNOWN labels.
 - Alpaca brokerage unavailable: analysis continues but position status is UNAVAILABLE, not NONE.
-- Sentiment not built yet; disabled until teammate provides a reliable, verifiable adapter.
+- The existing News & Sentiment Provider is live by default for QQQ/SQQQ, not currently for other ticker symbols. Its article evidence and API times may differ from historical bar timestamps.
 - Paper environment only, no real-money deployment path in this repository.
 
 ## Gemini-initiated numerical audit (current implementation)
@@ -73,3 +73,15 @@ These thresholds are project rules, not forecasts, liquidity tests, or market co
   do not grant agents new tools or trading authority.
 
 See `docs/GUARDRAILS.md` and `tests/test_guardrails.py`.
+
+### External model failure recovery
+
+The four Gemini role calls, Gemini Code Execution verification and the
+News & Sentiment Provider share one narrow transient-error policy: a maximum
+of three actual HTTP attempts on 502, 503 or 504, using backoff of 1 and 2
+seconds. In live mode the Google Gen AI SDK is configured for one internal
+attempt, preventing nested retry loops; the News Provider uses its own HTTP
+transport with the same outer policy. Authentication, quota (429), validation
+and unsafe-content failures terminate without retry. Failed LLM calls never
+replace trusted Python financial calculations, and the separate Streamlit
+worker timeout/cancellation remains authoritative.

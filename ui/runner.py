@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from typing import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,26 +45,26 @@ def save_trace(events: list[dict]) -> str:
 
 def run_analysis(symbols: list[str], *, live: bool, days: int = 125, prompt: str = "",
                  start_date: str | None = None, end_date: str | None = None,
-                 news: bool = False) -> dict:
+                 progress: Callable[[dict], None] | None = None) -> dict:
     """Run one analysis. Returns {'report':..., 'events':..., 'trace_path':...}.
 
     live=False -> offline synthetic demo, no Gemini/Alpaca calls.
     live=True  -> real Gemini + Alpaca PAPER read-only data (needs keys in .env).
     Errors (bad prompt, missing keys, ...) are raised and shown on the page.
     """
-    sentiment = None
-    if live and news:       # optional News & Sentiment agent (live only; needs Gemini + Alpaca market-data keys)
-        from market_agents.extensions.news_sentiment import NewsSentimentProvider
-        sentiment = NewsSentimentProvider()
-    system = MultiAgentOrchestrator(demo=not live, sentiment=sentiment)
+    # The orchestrator owns the default provider: news is active for live runs,
+    # while the synthetic demo remains completely offline.
+    options = {"demo": not live}
+    if progress is not None:
+        options["on_event"] = progress
+    system = MultiAgentOrchestrator(**options)
     try:
         report = system.analyze(symbols, days=days, prompt=prompt,
                                 start_date=start_date, end_date=end_date)
     finally:
         events = list(system.events)
-    news_status = getattr(sentiment, "last_status", None) if sentiment is not None else None
     return {"report": report, "events": events, "trace_path": save_trace(events), "live": live,
-            "news_status": news_status}
+            "news_enabled": bool(live), "news_statuses": dict(system.sentiment_statuses)}
 
 
 def preview_order(symbol: str, side: str, qty: int, limit_price: str, *, live: bool) -> dict:

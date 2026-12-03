@@ -20,7 +20,8 @@ from datetime import timedelta
 import streamlit as st
 
 import history
-from runner import preview_order, run_analysis
+from runner import preview_order
+from cancellable import run_cancellable_analysis
 
 TICKER_CHOICES = ["QQQ", "SQQQ"]
 STATUS_NOTE = {
@@ -117,7 +118,7 @@ def panel_news(ticker: str, entry: dict, status: str | None = None) -> None:
     for line in s.get("evidence") or []:
         st.write(f"- {line}")
     if s.get("label") == "UNKNOWN":
-        st.caption("UNKNOWN = the news agent is off, has no fresh evidence, or failed safely.")
+        st.caption("UNKNOWN = demo mode, unsupported ticker, insufficient fresh news, or a safe provider failure.")
         if status:
             st.caption(f"Reason reported by the news agent: {status}  (e.g. ERROR:… = a Gemini or Alpaca call failed, "
                        "NO_VALID_AGENT_ANSWER = Gemini gave no usable answer, INSUFFICIENT_DATA = not enough fresh news)")
@@ -228,7 +229,7 @@ def show_results(out: dict) -> None:
     with tabs[1]:
         panel_portfolio(ticker, entry, report)
     with tabs[2]:
-        panel_news(ticker, entry, out.get("news_status"))
+        panel_news(ticker, entry, out.get("news_statuses", {}).get(ticker))
     with tabs[3]:
         panel_risk(ticker, entry)
     with tabs[4]:
@@ -260,17 +261,16 @@ def main() -> None:
         mode = st.radio("Data mode", ["Demo (safe)", "Live (Gemini + Alpaca paper)"], index=0)
         live = mode.startswith("Live")
         confirmed = True
-        use_news = False
         if live:
             confirmed = st.checkbox("I understand and want a live run")
-            use_news = st.checkbox("Enable News & Sentiment agent",
-                                   help="Needs ALPACA_API_KEY / ALPACA_SECRET_KEY (market data) and GEMINI_API_KEY in .env.")
+            st.caption("News sentiment runs automatically for QQQ/SQQQ in live mode; "
+                       "other tickers return UNKNOWN until coverage expands.")
         prompt = st.text_area("Please enter your question", "", height=150, key="user_prompt",
                               placeholder="e.g. Explain what RSI and volatility mean for my paper position")
         b1, b2 = st.columns(2)
         run = b1.button("Run analysis", type="primary", disabled=live and not confirmed)
         b2.button("Clear / Cancel", on_click=clear_screen,
-                  help="Clears the results and your question. Clicking it while a run is in progress stops that run.")
+                  help="Stops a running analysis process and clears the results and your question.")
         with st.expander("More options"):
             days = st.slider("History (calendar days)", 30, 365, 125, key="history_days",
                              help="Use 90 or more so the 50-day average can be calculated.")
@@ -289,14 +289,15 @@ def main() -> None:
     if run:
         try:
             symbols, note = tickers_for_run(chosen, prompt)
-            with st.spinner("Running agents..."):
-                st.session_state["last_run"] = run_analysis(symbols, live=live, days=days, prompt=prompt,
-                                                            start_date=d_start.isoformat() if d_start else None,
-                                                            end_date=d_end.isoformat() if d_end else None,
-                                                            news=use_news)
+            with st.spinner("Starting analysis..."):
+                st.session_state["last_run"] = run_cancellable_analysis(
+                    st, symbols, live=live, days=days, prompt=prompt,
+                    start_date=d_start.isoformat() if d_start else None,
+                    end_date=d_end.isoformat() if d_end else None)
                 st.session_state["last_run"]["ticker_note"] = note
                 if save_hist:
-                    history.save_run(st.session_state["last_run"], prompt_length=len(prompt), news_enabled=use_news)
+                    history.save_run(st.session_state["last_run"], prompt_length=len(prompt),
+                                     news_enabled=st.session_state["last_run"].get("news_enabled", False))
         except Exception as exc:  # guardrail rejections, missing keys, bad input -> shown safely
             st.session_state.pop("last_run", None)
             if save_hist and "guard" in str(exc).lower():

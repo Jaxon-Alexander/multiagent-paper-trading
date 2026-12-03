@@ -36,13 +36,16 @@ limits), and stale evidence (newest used article older than `max_age_hours`, def
 Reads the existing `.env` names: `GEMINI_API_KEY`, `GEMINI_MODEL`, `ALPACA_API_KEY`, `ALPACA_SECRET_KEY`.
 Optional: `LLM_BASE_URL` (default: Gemini's OpenAI-compatible endpoint). No new packages.
 
+For **live CLI and Streamlit analyses**, no extra flag is needed: `MultiAgentOrchestrator(demo=False)` creates `NewsSentimentProvider()` by default. Running `analyze --symbols QQQ SQQQ` automatically attempts sentiment retrieval. The offline `--demo` mode does not call the news API or Gemini and uses a disabled provider returning `UNKNOWN`.
+
+To substitute a custom or test provider, dependency injection remains available:
+
 ```python
 from market_agents.extensions.news_sentiment import NewsSentimentProvider
-MultiAgentOrchestrator(sentiment=NewsSentimentProvider())
+system = MultiAgentOrchestrator(sentiment=NewsSentimentProvider())
 ```
 
-The CLI is intentionally **not** changed in this PR; selecting a provider from the command line should be
-added after review.
+If news is stale, unsupported (non-QQQ/SQQQ ticker), or an API fails, sentiment returns `UNKNOWN` and financial analysis continues. Live news requests may increase API latency and quota usage.
 
 ## Tests
 

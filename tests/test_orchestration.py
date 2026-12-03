@@ -4,6 +4,8 @@ from unittest.mock import patch, Mock
 
 from market_agents.orchestrator import MultiAgentOrchestrator
 from market_agents.demo import bars as demo_bars
+from market_agents.extensions.sentiment import DisabledSentimentProvider
+from market_agents.extensions.news_sentiment import NewsSentimentProvider
 
 
 class InvalidSentiment:
@@ -16,6 +18,35 @@ class OrchestrationTests(unittest.TestCase):
     def make_system(self, **kwargs):
         return MultiAgentOrchestrator(demo=True, today=date(2026, 11, 2), **kwargs)
 
+    def test_live_default_enables_news_sentiment_without_flag(self):
+        # Constructor only; the provider does not call networks until analyze().
+        system = MultiAgentOrchestrator(demo=False, model='fake-gemini', client=Mock())
+        self.assertIsInstance(system.sentiment, NewsSentimentProvider)
+
+    def test_live_news_provider_can_be_injected_for_network_free_tests(self):
+        class FixtureSentiment:
+            last_status = 'OK'
+
+            def analyze(self, ticker, context):
+                return {'ticker': ticker, 'label': 'UNKNOWN', 'score': None,
+                        'source': 'fixture', 'observed_at': None, 'evidence': []}
+
+        provider = FixtureSentiment()
+        system = self.make_system(sentiment=provider)
+        result = system.analyze(['QQQ', 'SQQQ'])
+        self.assertIs(system.sentiment, provider)
+        self.assertEqual(set(system.sentiment_statuses), {'QQQ', 'SQQQ'})
+        self.assertEqual(system.sentiment_statuses['QQQ'], 'OK')
+        self.assertEqual(result['symbols']['QQQ']['sentiment']['source'], 'fixture')
+        self.assertIn('NewsSentimentProvider', result['coordination']['agents_invoked'])
+        self.assertIn('QQQ:news_sentiment', result['coordination']['path'])
+
+    def test_demo_default_stays_offline_and_can_be_overridden(self):
+        system = self.make_system()
+        self.assertIsInstance(system.sentiment, DisabledSentimentProvider)
+        injected = self.make_system(sentiment=InvalidSentiment())
+        self.assertIsInstance(injected.sentiment, InvalidSentiment)
+
     def test_qqq_sqqq_multi_symbol_with_positions(self):
         system = self.make_system()
         result = system.analyze(['QQQ', 'SQQQ'])
@@ -26,6 +57,7 @@ class OrchestrationTests(unittest.TestCase):
         self.assertTrue(result['portfolio_flags'])
         self.assertEqual(result['symbols']['SQQQ']['sentiment']['label'], 'UNKNOWN')
         self.assertEqual(result['mode'], 'OFFLINE_SCRIPTED_SYNTHETIC')
+        self.assertNotIn('NewsSentimentProvider', result['coordination']['agents_invoked'])
         self.assertTrue(result['coordination']['paper_only'])
 
     def test_missing_market_bars_skips_technical(self):
@@ -71,6 +103,7 @@ class OrchestrationTests(unittest.TestCase):
             'positions': [], 'account': {'equity': 10000}}
         system = MultiAgentOrchestrator(demo=False, model='fake-gemini',
                                         client=Mock(), broker=broker, data_provider=data_provider,
+                                        sentiment=DisabledSentimentProvider(),  # no network in mock tests
                                         today=date(2026, 11, 2))
         system.market_agent.run = lambda ctx, trace: {'needs_volume': True, 'reason': 'test'}
         system.technical_agent.run = lambda ctx, trace: {'explanation': 'test',

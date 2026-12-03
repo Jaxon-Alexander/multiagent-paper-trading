@@ -63,6 +63,23 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0][0], 'builtin_tool')
 
+    def test_code_execution_transient_503_retries_three_attempts(self):
+        stock, indicators = self.sample()
+        client = Mock()
+        client.models.generate_content.side_effect = RuntimeError('503 UNAVAILABLE: high demand')
+        events = []
+        fake_module = ModuleType('google.genai')
+        fake_module.types = SimpleNamespace(
+            ToolCodeExecution=lambda: object(), Tool=lambda **kwargs: kwargs,
+            GenerateContentConfig=lambda **kwargs: kwargs)
+        with patch.dict('sys.modules', {'google.genai': fake_module}), \
+             patch('market_agents.retry.time.sleep'):
+            result = run_code_audit(client, 'fake-model', stock, indicators,
+                                    lambda evt, **data: events.append((evt, data)))
+        self.assertEqual(result['status'], 'error')
+        self.assertEqual(client.models.generate_content.call_count, 3)
+        self.assertEqual(len([evt for evt, _ in events if evt == 'gemini_retry']), 2)
+
     def test_insufficient_history_skips_audit(self):
         stock = demo_bars('QQQ', date(2026, 11, 2), date(2026, 11, 3))
         events = []

@@ -10,6 +10,7 @@ from .audit import run_code_audit
 from .broker import AlpacaPaperBroker
 from .demo import snapshot as demo_snapshot, bars as demo_bars
 from .extensions.sentiment import DisabledSentimentProvider, validate_sentiment_response
+from .extensions.news_sentiment import NewsSentimentProvider
 from .gemini import ask_json
 from .guardrails import (
     validate_user_prompt, sanitize_public_text, validate_external_sentiment,
@@ -23,15 +24,21 @@ class MultiAgentOrchestrator:
 
     def __init__(self, *, demo: bool = False, model: str | None = None, client=None,
                  broker=None, sentiment=None, data_provider=None,
-                 today: date | None = None):
+                 today: date | None = None, on_event: Callable[[dict], None] | None = None):
         self.demo = demo
         self.model = model
         self.client = client
         self.broker = broker
-        self.sentiment = sentiment or DisabledSentimentProvider()
+        # Live analysis enables news sentiment by default. Demo must stay offline.
+        # An explicitly provided provider (including DisabledSentimentProvider for tests)
+        # always takes precedence over the default.
+        self.sentiment = (sentiment if sentiment is not None else
+                          DisabledSentimentProvider() if demo else NewsSentimentProvider())
         self.data_provider = data_provider
         self.today = today or date.today()
+        self.sentiment_statuses: dict[str, str | None] = {}
         self.events: list[dict] = []
+        self.on_event = on_event
         self.agent_names: list[str] = []
         self.paths: list[str] = []
         if not demo:
@@ -41,10 +48,19 @@ class MultiAgentOrchestrator:
             self.model = self.model or os.getenv('GEMINI_MODEL', 'gemini-3.1-flash-lite')
             if self.client is None:
                 from google import genai
+                from google.genai import types
                 key = os.getenv('GEMINI_API_KEY')
                 if not key:
                     raise RuntimeError('GEMINI_API_KEY missing: configure .env before live analysis')
-                self.client = genai.Client(api_key=key)
+                # The SDK also retries by default. Limit its internal retry to
+                # one attempt, so our observable 3-attempt policy is the cap.
+                self.client = genai.Client(
+                    api_key=key,
+                    http_options=types.HttpOptions(
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                        timeout=45_000,
+                    ),
+                )
         else:
             self.model = self.model or 'scripted_demo_no_llm'
         self.market_agent = MarketDataAgent(self._gateway)
@@ -53,7 +69,14 @@ class MultiAgentOrchestrator:
         self.risk_agent = RiskValidationAgent(self._gateway)
 
     def record(self, event: str, **details):
-        self.events.append(sanitize_trace_event({'step': len(self.events) + 1, 'event': event, **details}))
+        entry = sanitize_trace_event({'step': len(self.events) + 1, 'event': event, **details})
+        self.events.append(entry)
+        if self.on_event is not None:
+            try:
+                self.on_event(entry)
+            except Exception:
+                # A UI progress display must not interrupt analysis or modify evidence.
+                pass
 
     def _gateway(self, name: str, system: str, context: dict, schema: dict, trace) -> dict:
         if self.demo:
@@ -70,6 +93,7 @@ class MultiAgentOrchestrator:
                           'request_audit': False, 'reason': 'No independent audit in scripted demo'}
             trace('scripted_agent_response', agent=name, response=result)
             return result
+        self.record('agent_request', agent=name)
         return ask_json(self.client, self.model, system, context, schema, trace, name)
 
     @staticmethod
@@ -103,6 +127,7 @@ class MultiAgentOrchestrator:
         return list(dict.fromkeys(flags))
 
     def _snapshot(self) -> tuple[dict | None, str | None]:
+        self.record('paper_broker_request')
         try:
             result = demo_snapshot() if self.demo else (self.broker or AlpacaPaperBroker()).snapshot()
             if result.get('paper') is not True:
@@ -115,6 +140,7 @@ class MultiAgentOrchestrator:
             return None, 'Paper account and positions unavailable; position analysis is incomplete.'
 
     def _stock(self, ticker: str, start: date, end: date) -> tuple[dict, str | None]:
+        self.record('historical_data_request', ticker=ticker)
         try:
             if self.data_provider:
                 stock = self.data_provider(ticker, start.isoformat(), end.isoformat())
@@ -134,7 +160,7 @@ class MultiAgentOrchestrator:
 
     def analyze(self, symbols: list[str], *, days: int = 125, prompt: str = '',
                 start_date: str | None = None, end_date: str | None = None) -> dict:
-        self.events, self.agent_names, self.paths = [], [], []
+        self.events, self.agent_names, self.paths, self.sentiment_statuses = [], [], [], {}
         prompt = validate_user_prompt(prompt)  # BEFORE any broker/model/tool call
         if not symbols or len(symbols) > 15:
             raise ValueError('Provide 1 to 15 symbols')
@@ -207,15 +233,27 @@ class MultiAgentOrchestrator:
                 self.record('dynamic_skip', symbol=symbol, stage='PositionAnalysisAgent',
                             reason='No position' if broker else 'Paper account unavailable')
                 self.paths.append(f'{symbol}:skip_position_agent')
-            # Optional adapter: the disabled default produces UNKNOWN, not fabricated sentiment.
+            # Live default: source-grounded news sentiment; failures fall back to UNKNOWN.
+            if not isinstance(self.sentiment, DisabledSentimentProvider):
+                self.record('news_sentiment_request', symbol=symbol)
             try:
                 sentiment = self.sentiment.analyze(symbol, {'analysis': analysis,
                                                               'paper_position': position})
                 validate_sentiment_response(sentiment, ticker=symbol)
                 validate_external_sentiment(sentiment)  # never forward injected news to the Risk Agent
+                self.sentiment_statuses[symbol] = getattr(self.sentiment, 'last_status', None)
             except Exception as exc:
                 self.record('sentiment_error', symbol=symbol, error=str(exc)[:250])
                 sentiment = DisabledSentimentProvider().analyze(symbol, {})
+                self.sentiment_statuses[symbol] = 'REJECTED_INVALID_SENTIMENT'
+            if not isinstance(self.sentiment, DisabledSentimentProvider):
+                # Count the live (or injected fixture) provider as an actual stage.
+                self.agent_names.append('NewsSentimentProvider')
+                self.paths.append(f'{symbol}:news_sentiment')
+                self.record('news_sentiment', symbol=symbol, status=self.sentiment_statuses[symbol],
+                            label=sentiment['label'], source=sentiment['source'])
+            else:
+                self.paths.append(f'{symbol}:skip_news_demo')
             flags = self._risk_flags(analysis, position, broker)
             # Only numerical verification is audited; model decides whether the cost is justified.
             audit_available = bool(len(bars) >= 31 and self.client is not None and not self.demo
@@ -259,6 +297,7 @@ class MultiAgentOrchestrator:
                 self.record('audit_skipped', symbol=symbol, reason=audit['reason'])
                 self.paths.append(f'{symbol}:skip_audit_unavailable')
             elif requested:
+                self.record('code_audit_request', symbol=symbol)
                 self.paths.append(f'{symbol}:independent_code_audit')
                 result = run_code_audit(self.client, self.model,
                                         stock, indicators, self.record)

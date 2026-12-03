@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import math
 
+from .retry import MAX_GEMINI_ATTEMPTS, call_with_gemini_retries
+
 
 def extract_execution(response) -> dict:
     codes, outputs = [], []
@@ -106,10 +108,20 @@ def run_code_audit(client, model: str, stock: dict, indicators: dict, trace, *, 
     )
     try:
         from google.genai import types
-        response = client.models.generate_content(
-            model=model, contents=instruction,
-            config=types.GenerateContentConfig(
-                tools=[types.Tool(code_execution=types.ToolCodeExecution())], temperature=0))
+        def issue_audit():
+            return client.models.generate_content(
+                model=model, contents=instruction,
+                config=types.GenerateContentConfig(
+                    tools=[types.Tool(code_execution=types.ToolCodeExecution())], temperature=0))
+
+        def on_failure(attempt, retry, error, delay):
+            trace("builtin_tool_error", name="gemini_code_execution",
+                  attempt=attempt, retry=retry, error_type=type(error).__name__)
+            if retry:
+                trace("gemini_retry", agent="CodeExecutionAudit", attempt=attempt + 1,
+                      max_attempts=MAX_GEMINI_ATTEMPTS, wait_seconds=delay)
+
+        response = call_with_gemini_retries(issue_audit, on_failure=on_failure)
         parsed = extract_execution(response)
         verified = audit_is_verified(parsed, indicators)
         status = "passed" if verified else "failed"
