@@ -137,7 +137,6 @@ docs/UI.md                           # UI instructions
  docs/NEWS_SENTIMENT.md              # sentiment contract, limits and behavior
 docs/ARCHITECTURE.md                # agent responsibilities and orchestration
 docs/GUARDRAILS.md                  # trust boundaries and safety checks
-docs/TEAMMATE_GUIDE.md              # collaboration and extension instructions
 docs/TESTING_PROCEDURES.md          # 22-case procedures, manual checks and scoring
 scripts/run_offline_cases.py        # T-01–T-16 mapped automated checks
 scripts/run_evaluations.py          # E-01–E-06 scored model evaluations
