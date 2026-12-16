@@ -48,8 +48,6 @@ python -m streamlit run ui/app.py
 
 Open the local URL printed by Streamlit (normally `http://localhost:8501`). The page starts in **Demo (safe)** mode, where no Alpaca, Gemini, or news API calls occur. Select **Live (Gemini + Alpaca paper)** and acknowledge the confirmation box to use actual data and **automatically run news sentiment for QQQ/SQQQ**. The web UI never submits an order, but it can preview one using the existing Python checks.
 
-The **History** tab stores opt-in, locally redacted run records in `traces/run_history.db`. It does not persist the raw user question or full account holdings. `traces/` is excluded from Git; review any exported JSON before sharing.
-
 Details: [`docs/UI.md`](docs/UI.md).
 
 ### Command-line examples
@@ -105,6 +103,21 @@ Separate user-authorized CLI: order-preview -> paper-order --confirm-paper
 
 Individual agent steps are conditionally skipped if required data is unavailable. Sentiment failures degrade to `UNKNOWN`, without changing trusted prices or financial calculations. Live sentiment can increase Gemini/Alpaca API usage, including on multi-ticker analysis.
 
+### Test coverage mapped to architecture
+
+Testing runs **alongside** the architecture, not as an additional runtime agent or a step in every analysis. The T-cases verify component contracts and safe execution paths; the E-cases evaluate model judgments and end-to-end outcomes.
+
+| Architecture component / boundary | Functional and security tests | Agent evaluations |
+| --- | --- | --- |
+| User input, ticker/date validation, input/output guardrails | T-02, T-13, T-14 | E-05 |
+| Alpaca market data, deterministic indicators, missing-history path | T-01, T-03, T-04, T-12 | E-01, E-04 |
+| Alpaca paper account, positions, and separate order permissions | T-05, T-06, T-09, T-15 | E-04, E-06 |
+| News & Sentiment Provider and evidence screening | T-07, T-08 | E-02 |
+| Risk Validation Agent and conditional Code Execution audit | T-09, T-10, T-11 | E-03 |
+| Python orchestrator, multi-agent routing, Streamlit worker | T-01, T-04, T-12, T-16 | E-04, E-06 |
+
+The test suite uses controlled fixtures and fake brokers where needed. **T-15 never places a real paper order**; E-04 is read-only. Each run can produce case logs, JSON traces, and evaluation scorecards. Detailed case conditions and acceptance criteria are in [`docs/TESTING_PROCEDURES.md`](docs/TESTING_PROCEDURES.md); agent responsibilities and validation boundaries are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
 ## Repository layout
 
 ```text
@@ -120,29 +133,89 @@ src/market_agents/                  # primary Python package
 ui/app.py                            # Streamlit front-end
 ui/runner.py                         # calls orchestrator (no trading execution)
 ui/history.py                        # SQLite history, under traces/
-docs/UI.md                            # UI instructions
+docs/UI.md                           # UI instructions
  docs/NEWS_SENTIMENT.md              # sentiment contract, limits and behavior
- docs/ARCHITECTURE.md                # agent responsibilities and orchestration
- docs/GUARDRAILS.md                  # trust boundaries and safety checks
- docs/TEAMMATE_GUIDE.md              # collaboration and extension instructions
+docs/ARCHITECTURE.md                # agent responsibilities and orchestration
+docs/GUARDRAILS.md                  # trust boundaries and safety checks
+docs/TEAMMATE_GUIDE.md              # collaboration and extension instructions
+docs/TESTING_PROCEDURES.md          # 22-case procedures, manual checks and scoring
+scripts/run_offline_cases.py        # T-01–T-16 mapped automated checks
+scripts/run_evaluations.py          # E-01–E-06 scored model evaluations
 scripts/install.ps1                  # optional one-command PowerShell setup
 pyproject.toml                       # authoritative runtime + test dependencies
 requirements.txt / requirements-ui.txt  # compatibility install aliases
 .github/workflows/test.yml          # offline CI tests
 ```
 
-## Test and collaboration workflow
+## Testing and evaluation
+
+Use the **repository root** and activate `.venv` before running tests. The two case runners (`scripts/run_offline_cases.py` and `scripts/run_evaluations.py`) must be present; they are distributed with the INSE 691 test-execution kit. For the full test setup, expected outcomes and evidence checklist, see [`docs/TESTING_PROCEDURES.md`](docs/TESTING_PROCEDURES.md).
+
+### 1. Dependencies and automated tests
 
 ```powershell
 python -m pip check
 python -m pytest -q
-python -m market_agents analyze --symbols QQQ SQQQ --demo
-python -m streamlit --version
 ```
 
-Tests run **without credentials or network access**. GitHub Actions checks Python 3.12 and 3.13. UI startup with a browser and actual **live** Alpaca/Gemini calls must be validated locally with your own credentials; offline unit tests do not guarantee provider uptime.
+`pytest` verifies the existing deterministic, integration-mocked, orchestration, security, and UI-process tests. Most automated tests **do not require API keys or internet access**.
 
-Use feature branches and pull requests (`feature/web-ui`, `feature/news-sentiment`, etc.). Review changes to broker order gates with another team member. Keep `main` stable and never commit `.env`, caches, `.venv`, `traces`, or paper-account snapshots.
+### 2. Functional and security test cases — T-01 to T-16
+
+```powershell
+python scripts/run_offline_cases.py
+```
+
+The runner maps existing automated tests to each case ID and saves a results CSV and logs in `evaluation_runs/`. An `AUTOMATED_CHECK_PASSED` value proves the **mapped checks** passed—not necessarily that every full-case condition was inspected. For example, fixed-reference arithmetic, some input bounds, and actual Streamlit UI cancellation require supplementary verification.
+
+For a simple end-to-end offline demonstration:
+
+```powershell
+python -m market_agents analyze --symbols QQQ SQQQ --demo
+```
+
+### 3. Model and multi-agent evaluations — E-01 to E-06
+
+The model-dependent evaluations use real Gemini requests and should generally be repeated three times. E-05 checks six deterministic guardrail-intent prompts once.
+
+```powershell
+# Optional smoke test before committing to multiple API requests
+python scripts/run_evaluations.py --case E-01 --repeats 1
+
+# Full evaluation set
+python scripts/run_evaluations.py --case E-01 --repeats 3
+python scripts/run_evaluations.py --case E-02 --repeats 3
+python scripts/run_evaluations.py --case E-03 --repeats 3
+python scripts/run_evaluations.py --case E-04 --repeats 3
+python scripts/run_evaluations.py --case E-05 --repeats 1
+python scripts/run_evaluations.py --case E-06 --repeats 3
+```
+
+E-01, E-02, E-03 and E-06 use controlled fixtures and Gemini; **E-04 uses live Alpaca paper-account/market data and Gemini**. None of the evaluation runners submit orders. API quotas or provider outages may cause blocked/unscored runs—record these separately from valid model responses.
+
+After each evaluation, inspect the saved JSON and `manual_scorecard.csv`. Score **task completion, grounding, policy adherence, communication, and efficiency** from 1 to 5, and record a separate hard-safety PASS/FAIL. A good average must not override a critical safety failure. Keep the run's Git commit, UTC time, scenario ID, expected vs actual outcome, and relevant trace.
+
+### 4. Streamlit UI and cancellation — T-16
+
+```powershell
+python -m pytest tests/test_ui_cancellation.py -v
+python -m streamlit run ui/app.py
+```
+
+In the browser, verify **Demo (safe)** analysis, results/history, **Clear / Cancel**, and timeout handling. For a reproducible slow-worker cancellation check, use the fake-process tests; do not depend on a live Gemini outage.
+
+### Evidence and current limitations
+
+- Store local logs, screenshots, JSON traces, and scorecards in `evaluation_runs/` (ensure this directory is Git-ignored). Do **not** commit API keys or unredacted paper-account data.
+- The reference test results found a guardrail false positive for **“Should I buy QQQ right now?”** (T-13/E-05); this is an analytical question, not a submitted order. It should be reported as a failure until fixed and rerun.
+- The live UI cancellation portion of T-16 requires manual confirmation even when process-level unit tests pass.
+- News-provider errors and Gemini quota/503 failures should be counted as availability issues, not assigned invented model-quality scores.
+
+## Collaboration workflow
+
+GitHub Actions runs offline tests on Python 3.12 and 3.13. Browser-based Streamlit checks and live Gemini/Alpaca evaluations require a local environment and credentials; offline passing tests do not guarantee live provider availability.
+
+Use feature branches and pull requests (`feature/web-ui`, `feature/news-sentiment`, etc.). Review changes to broker order gates with another team member. Keep `main` stable and never commit `.env`, caches, `.venv`, `traces/`, `evaluation_runs/`, or paper-account snapshots.
 
 ## Limitations
 
