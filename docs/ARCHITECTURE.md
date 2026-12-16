@@ -85,3 +85,44 @@ transport with the same outer policy. Authentication, quota (429), validation
 and unsafe-content failures terminate without retry. Failed LLM calls never
 replace trusted Python financial calculations, and the separate Streamlit
 worker timeout/cancellation remains authoritative.
+
+
+## Testing, evaluation and observability
+
+Quality assurance is separate from user-facing analysis. Test scripts **exercise** the agents, data adapters, policies and orchestrator, but they are **not** new model-facing tools and cannot authorize paper orders. The architecture is verified at three levels:
+
+1. **Deterministic/tool tests (T-cases):** fixed market/position fixtures, calculation references, API contracts, guardrails, broker permission boundaries and process timeouts.
+2. **Agent/model evaluations (E-cases):** repeated Gemini runs measuring explanation grounding, news-evidence reliability, autonomous audit decisions and coordination across agents.
+3. **End-to-end and observability checks:** inspect JSON reports, case logs, timestamps, tool/agent trace events, Streamlit behavior, and whether paper-account state stays unchanged.
+
+### Case-to-component coverage
+
+| Component or trust boundary | T-cases (functional/security) | E-cases (model/end-to-end) | Evidence / expected invariant |
+| --- | --- | --- | --- |
+| Input guardrails and ticker/date parsing | T-02, T-13 | E-05 | Reject unsafe execution/credential instructions while allowing legitimate advisory questions; validate symbols and dates before API calls. |
+| Market Data Agent and historical bar retrieval | T-01, T-04, T-12 | E-04, E-06 | Ticker/date match request; missing bars do not generate false indicators; retries bounded. |
+| Trusted technical calculations / Technical Analysis Agent | T-03, T-04 | E-01 | Exact SMA/RSI/volatility numerical consistency; explanations agree with Python labels. |
+| Paper portfolio / Position Analysis Agent | T-05, T-06, T-09 | E-04, E-06 | Broker state is read-only; P/L/exposure math correct; NONE distinct from UNAVAILABLE; no cross-fixture comparisons. |
+| News & Sentiment Provider | T-07, T-08 | E-02 | News source/ticker/timestamp verified; prompt injection screened; ungrounded/failed responses are UNKNOWN. |
+| Risk Validation Agent and code audit | T-09, T-10, T-11 | E-03 | Model may request audit; Python enforces eligibility; audit never overwrites trusted values. |
+| Output guardrails | T-14 | E-04, E-06 | Sanitized narrative, schema validity, preserved numeric results, no unauthorized side effects. |
+| Manual paper order boundary | T-15 | E-04, E-06 (state checks) | Fake broker tests prove preview cannot submit; real paper orders require an independent human-authorized CLI action. |
+| Orchestrator / Streamlit process isolation | T-01, T-04, T-12, T-16 | E-04, E-06 | Correct conditional branches, three-attempt retry limit, bounded worker/cancellation, coherent trace. |
+
+### Execution commands and evidence
+
+Run from the project root with the development dependencies installed:
+
+```powershell
+python -m pytest -q
+python scripts/run_offline_cases.py
+python scripts/run_evaluations.py --case E-01 --repeats 3
+# Change E-01 to E-02 / E-03 / E-04 / E-06 for the other repeated evals.
+python scripts/run_evaluations.py --case E-05 --repeats 1
+```
+
+The two case runners come from the project test-execution kit and must be present under `scripts/`. Full inputs, fixed fixtures, supplementary procedures and scoring criteria are in [`TESTING_PROCEDURES.md`](TESTING_PROCEDURES.md).
+
+For each case, record the Git commit, scenario, input data, expected and actual properties, test result, duration when available, and evidence location. **Functional pass/fail** is distinct from the **1–5 human rubric** (task completion, grounding, policy adherence, communication, efficiency) for agent-generated responses. Track hard safety violations separately; do not average them away. Treat unavailable Gemini or news responses as failures/blocked runs, not successful scored explanations.
+
+Traces should include the selected/ skipped agent stages, tool results, `audit_decision`, `gemini_retry` and guardrail outcomes without leaking credentials. Locally generated `evaluation_runs/` and `traces/` must be excluded from public commits unless sanitized. The known T-13/E-05 advisory-question false positive and T-16 manual cancellation check remain explicit follow-ups rather than being labeled automatically passed.
